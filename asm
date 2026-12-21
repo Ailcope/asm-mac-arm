@@ -12,10 +12,21 @@ while [ -L "$SELF" ]; do
 done
 ROOT="$(cd "$(dirname "$SELF")" && pwd)"
 
+USAGE="Usage : macasm [-r] [-t SECONDES] fichier.asm
+  -r            affiche les registres à la fin
+  -t SECONDES   délai maximal d'exécution (défaut : 10, 0 = sans limite ; aussi MACASM_TIMEOUT)"
 OPT=""
-if [ "${1:-}" = "-r" ]; then OPT="--regs"; shift; fi
+TIMEOUT="${MACASM_TIMEOUT:-10}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -r) OPT="--regs"; shift ;;
+        -t) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 1; }; TIMEOUT="$2"; shift 2 ;;
+        -h|--help) echo "$USAGE"; exit 0 ;;
+        *) break ;;
+    esac
+done
 SRC="${1:-}"
-[ -n "$SRC" ] || { echo "Usage : macasm [-r] fichier.asm   (-r : affiche les registres à la fin)" >&2; exit 1; }
+[ -n "$SRC" ] || { echo "$USAGE" >&2; exit 1; }
 command -v nasm >/dev/null || { echo "nasm introuvable : brew install nasm" >&2; exit 1; }
 [ -f "$SRC" ] || { echo "Fichier introuvable : $SRC" >&2; exit 1; }
 
@@ -33,4 +44,4 @@ OBJ="$TMP/$(basename "${SRC%.asm}").o"
 echo "[1/2] nasm -f elf64 $SRC -> .o" >&2
 nasm -f elf64 "$SRC" -o "$OBJ"
 echo "[2/2] exécution (x86-64 Linux émulé)" >&2
-"$ROOT/.venv/bin/python" "$ROOT/tools/run_elf64.py" $OPT "$OBJ"
+"$ROOT/.venv/bin/python" "$ROOT/tools/run_elf64.py" $OPT --timeout "$TIMEOUT" "$OBJ"
