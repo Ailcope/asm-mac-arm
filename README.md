@@ -92,6 +92,16 @@ Pour voir les registres à la fin du programme (pratique quand l'exercice stocke
 macasm -r division.asm
 ```
 
+### Boucle infinie : délai maximal
+
+Si ton programme ne s'arrête jamais (un `jmp` qui boucle sur lui-même, un compteur qui ne décroît pas), il est arrêté au bout de 10 secondes avec un message :
+
+```
+programme arrêté après 10 s : boucle infinie ? RIP = 0x40000c (-t SECONDES pour allonger le délai, -t 0 pour le supprimer)
+```
+
+Le code de sortie est 124 (comme la commande `timeout`). `-t` règle le délai (`macasm -t 60 exo.asm`, `-t 0` pour aucune limite) ; la variable `MACASM_TIMEOUT` change la valeur par défaut. Avec `-r`, les registres sont aussi affichés à l'arrêt. Le temps passé à attendre une saisie au clavier n'est pas compté.
+
 Autres commandes, depuis le dossier du dépôt :
 
 ```
@@ -112,3 +122,9 @@ Si `/opt/homebrew/bin` n'existe pas ou n'est pas accessible : `make install BIN=
 ## Licence
 
 CC-BY-NC-4.0, usage non commercial. Voir `LICENSE`.
+
+## Tests
+
+```
+python -m pytest tests       # demande nasm et unicorn, sinon les tests sont ignorés
+```

@@ -3,10 +3,14 @@
 
 Charge le .o en mémoire, applique les relocations, puis émule le code avec
 Unicorn en traduisant les syscalls Linux (write, exit, exit_group, read...).
-Usage : run_elf64.py [--regs] fichier.o
+Usage : run_elf64.py [--regs] [--timeout SECONDES] fichier.o
+  --timeout : durée maximale d'exécution émulée (défaut 10 s, 0 = sans limite).
+              Le temps passé à attendre une saisie (syscall read) n'est pas compté.
+              Au dépassement : message sur stderr et code de sortie 124.
 """
 import struct
 import sys
+import time
 
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INSN, UcError
 from unicorn.x86_const import *
@@ -22,6 +26,9 @@ SHT_NOBITS = 8
 
 # syscalls macOS (0x2000000 + n) vers Linux : exit, read, write
 MACOS_TO_LINUX = {1: 60, 3: 0, 4: 1}
+
+DEFAULT_TIMEOUT = 10.0
+EXIT_TIMEOUT = 124  # même code que la commande timeout(1)
 
 REGS = ["RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP", "RSP",
         "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"]
@@ -113,12 +120,58 @@ def load(path):
     return bytes(mem), entry
 
 
-def main():
-    args = [a for a in sys.argv[1:] if a != "--regs"]
-    show_regs = len(args) != len(sys.argv) - 1
-    if len(args) != 1:
+def run(uc, entry, timeout, state):
+    """Émule jusqu'à exit ou jusqu'au délai ; True si le délai est dépassé.
+
+    Le délai ne compte que le temps d'émulation : quand un read bloque sur le clavier, le minuteur
+    d'Unicorn expire pendant l'attente, on repart alors de RIP avec le temps actif restant.
+    """
+    if timeout == 0:
+        uc.emu_start(entry, 0)
+        return False
+    restant = timeout
+    pc = entry
+    while True:
+        state["blocked"] = 0.0
+        debut = time.monotonic()
+        uc.emu_start(pc, 0, timeout=max(1, int(restant * 1_000_000)))
+        if state["code"] is not None:
+            return False
+        actif = time.monotonic() - debut - state["blocked"]
+        if actif < restant - 0.05 and state["blocked"] == 0.0:
+            return False  # arrêt sans exit ni délai : le code tombe hors du programme
+        restant -= actif
+        if restant <= 0.05:
+            return True
+        pc = uc.reg_read(UC_X86_REG_RIP)
+
+
+def parse_args(argv):
+    """Retourne (fichier.o, afficher_registres, délai en secondes)."""
+    show_regs = False
+    timeout = DEFAULT_TIMEOUT
+    rest = []
+    it = iter(argv)
+    for a in it:
+        if a == "--regs":
+            show_regs = True
+        elif a == "--timeout":
+            try:
+                timeout = float(next(it))
+            except (StopIteration, ValueError):
+                sys.exit("--timeout attend un nombre de secondes (0 = sans limite)")
+            if timeout < 0:
+                sys.exit("--timeout doit être positif ou nul (0 = sans limite)")
+        else:
+            rest.append(a)
+    if len(rest) != 1:
         sys.exit(__doc__)
-    mem, entry = load(args[0])
+    return rest[0], show_regs, timeout
+
+
+def main():
+    path, show_regs, timeout = parse_args(sys.argv[1:])
+    mem, entry = load(path)
     uc = Uc(UC_ARCH_X86, UC_MODE_64)
     uc.mem_map(BASE, len(mem))
     uc.mem_write(BASE, mem)
@@ -126,7 +179,7 @@ def main():
     uc.reg_write(UC_X86_REG_RSP, STACK_TOP - 8)
 
     out = sys.stdout.buffer
-    state = {"code": None}
+    state = {"code": None, "blocked": 0.0}
 
     def on_syscall(uc, _):
         nr = uc.reg_read(UC_X86_REG_RAX)
@@ -146,7 +199,9 @@ def main():
                 out.flush()
             ret = a3
         elif nr == 0:  # read
+            t0 = time.monotonic()
             data = (sys.stdin.buffer.read1(a3) if a1 == 0 else b"")
+            state["blocked"] += time.monotonic() - t0  # l'attente d'une saisie ne compte pas dans le délai
             uc.mem_write(a2, data)
             ret = len(data)
         elif nr in (60, 231):  # exit, exit_group
@@ -159,9 +214,16 @@ def main():
 
     uc.hook_add(UC_HOOK_INSN, on_syscall, None, 1, 0, UC_X86_INS_SYSCALL)
     try:
-        uc.emu_start(entry, 0)
+        timed_out = run(uc, entry, timeout, state)
     except UcError as e:
         sys.exit(f"Crash émulation : {e} (RIP=0x{uc.reg_read(UC_X86_REG_RIP):x})")
+    if timed_out:
+        print(f"programme arrêté après {timeout:g} s : boucle infinie ? "
+              f"RIP = 0x{uc.reg_read(UC_X86_REG_RIP):x} "
+              "(-t SECONDES pour allonger le délai, -t 0 pour le supprimer)", file=sys.stderr)
+        if show_regs:
+            dump_regs(uc)
+        sys.exit(EXIT_TIMEOUT)
     if show_regs:
         dump_regs(uc)
     if state["code"] is None:
